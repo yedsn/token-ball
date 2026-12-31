@@ -183,3 +183,5 @@ export interface QuotaSummary {
 }
 export interface PhoneBoxSettings { enabled: boolean; baseUrl: string; }
 export interface PhoneBoxStatus { sending: boolean; lastAttemptAt: string | null; lastSuccessAt: string | null; error: string | null; }
+export interface RedlineSettings { enabled: boolean; port: number; selectedAccountIds: string[]; }
+export interface RedlineCandidate { id: string; displayName: string; connectionId: string; planName: string; cardId: string; }

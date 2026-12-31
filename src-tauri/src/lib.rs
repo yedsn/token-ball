@@ -78,6 +78,11 @@ pub fn run() {
             });
             scheduler::start_quota_scheduler(app.handle().clone());
             let state = app.state::<Arc<AppState>>();
+            let redline = state.redline.clone();
+            let redline_db = state.db.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = redline.restore(redline_db).await;
+            });
             let (db, phonebox) = (state.db.clone(), state.phonebox.clone());
             tauri::async_runtime::spawn(integrations::phonebox::delivery::start(db, phonebox));
             // 启动后静默检查更新，前端通过 updater://status 事件接收结果。
@@ -140,6 +145,10 @@ pub fn run() {
             commands::phonebox_save_settings,
             commands::phonebox_get_status,
             commands::phonebox_push_now,
+            commands::redline_get_settings,
+            commands::redline_list_candidates,
+            commands::redline_save_settings,
+            commands::redline_test,
             commands::updater_check,
             commands::updater_download_and_install,
             commands::updater_restart,

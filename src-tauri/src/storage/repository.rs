@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{Row, SqlitePool};
+use sqlx::{sqlite::SqliteConnection, Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::{
@@ -322,7 +322,10 @@ pub async fn update_connection_status(
     Ok(())
 }
 
-pub async fn replace_accounts(pool: &SqlitePool, accounts: &[QuotaAccount]) -> AppResult<()> {
+async fn replace_accounts_in_executor(
+    executor: &mut SqliteConnection,
+    accounts: &[QuotaAccount],
+) -> AppResult<()> {
     for account in accounts {
         let recent_requests = serde_json::to_string(&account.recent_requests)
             .map_err(|error| AppError::Message(error.to_string()))?;
@@ -358,12 +361,12 @@ pub async fn replace_accounts(pool: &SqlitePool, accounts: &[QuotaAccount]) -> A
         .bind(account.subscription_until.map(|dt| dt.to_rfc3339()))
         .bind(&account.chatgpt_account_id)
         .bind(account.synced_at.to_rfc3339())
-        .execute(pool)
+        .execute(&mut *executor)
         .await?;
 
         sqlx::query("DELETE FROM quota_snapshots WHERE account_id = ?1")
             .bind(&account.id)
-            .execute(pool)
+            .execute(&mut *executor)
             .await?;
 
         let snapshot_id = Uuid::new_v4().to_string();
@@ -380,7 +383,7 @@ pub async fn replace_accounts(pool: &SqlitePool, accounts: &[QuotaAccount]) -> A
         .bind(&account.critical_window_id)
         .bind(account.next_reset_at.map(|dt| dt.to_rfc3339()))
         .bind(account.synced_at.to_rfc3339())
-        .execute(pool)
+        .execute(&mut *executor)
         .await?;
 
         for window in &account.windows {
@@ -406,7 +409,7 @@ pub async fn replace_accounts(pool: &SqlitePool, accounts: &[QuotaAccount]) -> A
             .bind(window.is_active as i64)
             .bind(window.is_current_constraint as i64)
             .bind(&window.data_source)
-            .execute(pool)
+            .execute(&mut *executor)
             .await?;
         }
     }
@@ -418,9 +421,10 @@ pub async fn replace_connection_accounts(
     connection_id: &str,
     accounts: &[QuotaAccount],
 ) -> AppResult<()> {
+    let mut transaction = pool.begin().await?;
     let old_account_ids = sqlx::query("SELECT id FROM provider_accounts WHERE connection_id = ?1")
         .bind(connection_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await?;
     for row in old_account_ids {
         let account_id: String = row.try_get("id")?;
@@ -431,18 +435,20 @@ pub async fn replace_connection_accounts(
             "#,
         )
         .bind(&account_id)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await?;
         sqlx::query("DELETE FROM quota_snapshots WHERE account_id = ?1")
             .bind(&account_id)
-            .execute(pool)
+            .execute(&mut *transaction)
             .await?;
     }
     sqlx::query("DELETE FROM provider_accounts WHERE connection_id = ?1")
         .bind(connection_id)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await?;
-    replace_accounts(pool, accounts).await
+    replace_accounts_in_executor(&mut *transaction, accounts).await?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 pub async fn load_accounts(pool: &SqlitePool) -> AppResult<Vec<QuotaAccount>> {
@@ -451,7 +457,10 @@ pub async fn load_accounts(pool: &SqlitePool) -> AppResult<Vec<QuotaAccount>> {
 
 pub async fn load_accounts_with_collection_times(
     pool: &SqlitePool,
-) -> AppResult<(Vec<QuotaAccount>, std::collections::HashMap<String, Option<DateTime<Utc>>>)> {
+) -> AppResult<(
+    Vec<QuotaAccount>,
+    std::collections::HashMap<String, Option<DateTime<Utc>>>,
+)> {
     let account_rows = sqlx::query(
         r#"
         SELECT a.id, a.connection_id, a.external_id, a.display_name, a.masked_identifier,
